@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- WCH CH340 USB-to-Serial variants used by ES-F3111U UHF reader -->
+    <usb-device vendor-id="6790" product-id="57641" />  <!-- 0x1A86 / 0xE129 -->
+    <usb-device vendor-id="6790" product-id="29987" />  <!-- 0x1A86 / 0x7523 -->
+    <usb-device vendor-id="6790" product-id="21795" />  <!-- 0x1A86 / 0x5523 -->
+    <usb-device vendor-id="6790" product-id="21778" />  <!-- 0x1A86 / 0x5512 -->
+    <usb-device vendor-id="6790" product-id="65036" />  <!-- 0x1A86 / 0xFE0C -->
+</resources>
