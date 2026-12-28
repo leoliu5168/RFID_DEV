@@ -253,12 +253,21 @@ class UhfConnectionManager(private val context: Context) {
     }
 
     suspend fun sendAndWait(frame: ByteArray, timeoutMs: Long = 1500): ProtocolFrame? {
-        // Clear pending responses
+        val expectedCmd = frame[3].toInt() and 0xFF
+
+        // Clear pending responses and stale receive buffer
         while (pendingResponse.tryReceive().isSuccess) {}
+        synchronized(receiveBuffer) { receiveBuffer.reset() }
 
         sendCommand(frame)
         return withTimeoutOrNull(timeoutMs) {
-            pendingResponse.receive()
+            while (true) {
+                val resp = pendingResponse.receive()
+                if (resp.cmd == expectedCmd) return@withTimeoutOrNull resp
+                // Wrong command — discard and keep waiting
+            }
+            @Suppress("UNREACHABLE_CODE")
+            null
         }
     }
 
