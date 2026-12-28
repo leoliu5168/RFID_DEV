@@ -57,7 +57,7 @@ class UhfConnectionManager(private val context: Context) {
     val statusMessage: SharedFlow<String> = _statusMessage
 
     private val receiveBuffer = ByteArrayOutputStream()
-    private val pendingResponse = Channel<ProtocolFrame>(Channel.BUFFERED)
+    private val pendingResponse = Channel<ProtocolFrame>(Channel.UNLIMITED)
 
     private val usbReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context, intent: Intent) {
@@ -255,16 +255,15 @@ class UhfConnectionManager(private val context: Context) {
     suspend fun sendAndWait(frame: ByteArray, timeoutMs: Long = 1500): ProtocolFrame? {
         val expectedCmd = frame[3].toInt() and 0xFF
 
-        // Clear pending responses and stale receive buffer
+        // Clear only the pending response channel, NOT the receive buffer
+        // (clearing receiveBuffer can destroy partially-received USB packets)
         while (pendingResponse.tryReceive().isSuccess) {}
-        synchronized(receiveBuffer) { receiveBuffer.reset() }
 
         sendCommand(frame)
         return withTimeoutOrNull(timeoutMs) {
             while (true) {
                 val resp = pendingResponse.receive()
                 if (resp.cmd == expectedCmd) return@withTimeoutOrNull resp
-                // Wrong command — discard and keep waiting
             }
             @Suppress("UNREACHABLE_CODE")
             null
