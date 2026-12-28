@@ -173,6 +173,7 @@ class UhfConnectionManager(private val context: Context) {
                     disconnect()
                 }
             })
+            manager.readTimeout = 100 // Poll USB every 100ms for fast response
             ioManager = manager
             manager.start()
 
@@ -248,10 +249,10 @@ class UhfConnectionManager(private val context: Context) {
     // ── Send / Receive ─────────────────────────────────────────────
 
     fun sendCommand(frame: ByteArray) {
-        serialPort?.write(frame, 1000)
+        serialPort?.write(frame, 200)
     }
 
-    suspend fun sendAndWait(frame: ByteArray, timeoutMs: Long = 3000): ProtocolFrame? {
+    suspend fun sendAndWait(frame: ByteArray, timeoutMs: Long = 1500): ProtocolFrame? {
         // Clear pending responses
         while (pendingResponse.tryReceive().isSuccess) {}
 
@@ -275,9 +276,9 @@ class UhfConnectionManager(private val context: Context) {
                 }
 
                 for (frame in frames) {
+                    pendingResponse.trySend(frame)
                     scope.launch {
                         _responses.emit(frame)
-                        pendingResponse.trySend(frame)
                         processFrame(frame)
                     }
                 }
@@ -400,7 +401,7 @@ class UhfConnectionManager(private val context: Context) {
      * tagCount(2) | dataLen(1) | pc(2) | epc(epcLen) | crc(2) | data(rwLen) | rwLen(2) | antFreq(1) | rwCount(1)
      */
     suspend fun readEpcForCopy(): ByteArray? {
-        val resp = sendAndWait(UhfProtocol.cmdReadEpcForCopy(), 5000) ?: return null
+        val resp = sendAndWait(UhfProtocol.cmdReadEpcForCopy(), 1500) ?: return null
         val d = resp.data
         // Single-byte response = error code
         if (d.size <= 1) return null
@@ -422,7 +423,7 @@ class UhfConnectionManager(private val context: Context) {
      * Response is also RfidRWData format.
      */
     suspend fun writeEpcForCopy(epcData: ByteArray): Boolean {
-        val resp = sendAndWait(UhfProtocol.cmdWriteEpcForCopy(epcData), 5000) ?: return false
+        val resp = sendAndWait(UhfProtocol.cmdWriteEpcForCopy(epcData), 1500) ?: return false
         val d = resp.data
         // Single-byte success (0x10) or multi-byte RfidRWData with tagCount > 0
         if (d.size == 1) return d[0] == UhfProtocol.ReturnCode.SUCCESS
