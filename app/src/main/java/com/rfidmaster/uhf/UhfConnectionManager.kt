@@ -47,9 +47,6 @@ class UhfConnectionManager(private val context: Context) {
     private val _connectionState = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected)
     val connectionState: StateFlow<ConnectionState> = _connectionState
 
-    private val _responses = MutableSharedFlow<ProtocolFrame>(extraBufferCapacity = 64)
-    val responses: SharedFlow<ProtocolFrame> = _responses
-
     private val _inventoryResults = MutableSharedFlow<InventoryTag>(extraBufferCapacity = 256)
     val inventoryResults: SharedFlow<InventoryTag> = _inventoryResults
 
@@ -274,40 +271,26 @@ class UhfConnectionManager(private val context: Context) {
         synchronized(receiveBuffer) {
             receiveBuffer.write(data)
             val buffer = receiveBuffer.toByteArray()
-            val frames = UhfProtocol.extractFrames(buffer)
+            val (frames, consumed) = UhfProtocol.extractFrames(buffer)
 
-            if (frames.isNotEmpty()) {
-                val lastFrameEnd = findLastFrameEnd(buffer, frames.size)
+            // Always trim consumed bytes (including garbage before first frame)
+            receiveBuffer.reset()
+            if (consumed < buffer.size) {
+                receiveBuffer.write(buffer, consumed, buffer.size - consumed)
+            }
+
+            // Safety: cap buffer at 256 bytes to prevent unbounded growth
+            if (receiveBuffer.size() > 256) {
                 receiveBuffer.reset()
-                if (lastFrameEnd < buffer.size) {
-                    receiveBuffer.write(buffer, lastFrameEnd, buffer.size - lastFrameEnd)
-                }
+            }
 
-                for (frame in frames) {
-                    pendingResponse.trySend(frame)
-                    scope.launch {
-                        _responses.emit(frame)
-                        processFrame(frame)
-                    }
+            for (frame in frames) {
+                pendingResponse.trySend(frame)
+                scope.launch {
+                    processFrame(frame)
                 }
             }
         }
-    }
-
-    private fun findLastFrameEnd(buffer: ByteArray, frameCount: Int): Int {
-        var offset = 0
-        var count = 0
-        while (offset < buffer.size && count < frameCount) {
-            if (buffer[offset] != UhfProtocol.FRAME_HEAD) {
-                offset++
-                continue
-            }
-            if (offset + 1 >= buffer.size) break
-            val len = buffer[offset + 1].toInt() and 0xFF
-            offset += len + 2
-            count++
-        }
-        return offset
     }
 
     private val _debugFrames = MutableSharedFlow<String>(extraBufferCapacity = 64)

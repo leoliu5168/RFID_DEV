@@ -149,15 +149,13 @@ object UhfProtocol {
         return ProtocolFrame(address, cmd, data, raw)
     }
 
-    /**
-     * Extract multiple frames from a byte stream (handles concatenated responses)
-     */
-    fun extractFrames(buffer: ByteArray): List<ProtocolFrame> {
+    data class ExtractResult(val frames: List<ProtocolFrame>, val bytesConsumed: Int)
+
+    fun extractFrames(buffer: ByteArray): ExtractResult {
         val frames = mutableListOf<ProtocolFrame>()
         var offset = 0
 
         while (offset < buffer.size) {
-            // Find frame head
             if (buffer[offset] != FRAME_HEAD) {
                 offset++
                 continue
@@ -165,7 +163,7 @@ object UhfProtocol {
             if (offset + 1 >= buffer.size) break
 
             val len = buffer[offset + 1].toInt() and 0xFF
-            val frameLen = len + 2 // head + len + payload + checksum
+            val frameLen = len + 2
             if (offset + frameLen > buffer.size) break
 
             val frameBytes = buffer.copyOfRange(offset, offset + frameLen)
@@ -173,7 +171,7 @@ object UhfProtocol {
             offset += frameLen
         }
 
-        return frames
+        return ExtractResult(frames, offset)
     }
 
     // ── Checksum ───────────────────────────────────────────────────
