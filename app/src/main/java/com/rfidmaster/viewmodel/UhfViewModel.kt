@@ -63,6 +63,12 @@ class UhfViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+
+        viewModelScope.launch {
+            connectionManager.statusMessage.collect { msg ->
+                _statusMessage.emit(msg)
+            }
+        }
     }
 
     fun connect() {

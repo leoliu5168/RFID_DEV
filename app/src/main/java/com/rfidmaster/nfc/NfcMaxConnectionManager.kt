@@ -55,8 +55,8 @@ class NfcMaxConnectionManager(private val context: Context) {
         private val CHAR_NOTIFY_UUID = UUID.fromString("0000ffe1-0000-1000-8000-00805f9b34fb")
         private val CCCD_UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
-        private const val DEVICE_NAME_FILTER = "NFC Max"
-        private const val SCAN_TIMEOUT_MS = 15000L
+        private val DEVICE_NAME_KEYWORDS = listOf("NFC Max", "NFC_Max", "NFC-Max", "NFCMax", "NFC Tool", "NFC")
+        private const val SCAN_TIMEOUT_MS = 20000L
         private const val RESPONSE_TIMEOUT_MS = 5000L
         private const val MTU_SIZE = 251
     }
@@ -209,6 +209,22 @@ class NfcMaxConnectionManager(private val context: Context) {
         return buffer.toByteArray()
     }
 
+    fun getBondedNfcDevices(): List<BluetoothDevice> {
+        val bonded = bluetoothAdapter?.bondedDevices ?: return emptyList()
+        return bonded.filter { device ->
+            val name = device.name ?: ""
+            DEVICE_NAME_KEYWORDS.any { name.contains(it, ignoreCase = true) } ||
+                name.contains("Rev", ignoreCase = true)
+        }
+    }
+
+    fun getAllBondedDevices(): List<BluetoothDevice> {
+        return bluetoothAdapter?.bondedDevices?.toList() ?: emptyList()
+    }
+
+    private val _discoveredDevices = MutableStateFlow<List<BluetoothDevice>>(emptyList())
+    val discoveredDevices: StateFlow<List<BluetoothDevice>> = _discoveredDevices.asStateFlow()
+
     fun startScan() {
         if (bluetoothAdapter == null || !bluetoothAdapter.isEnabled) {
             _connectionState.value = NfcConnectionState.Error("請先開啟藍牙")
@@ -216,7 +232,18 @@ class NfcMaxConnectionManager(private val context: Context) {
         }
 
         _connectionState.value = NfcConnectionState.Scanning
-        _statusMessage.tryEmit("正在搜尋 NFC-Max 設備...")
+        _discoveredDevices.value = emptyList()
+
+        // First check bonded devices
+        val bondedNfc = getBondedNfcDevices()
+        if (bondedNfc.isNotEmpty()) {
+            val device = bondedNfc.first()
+            _statusMessage.tryEmit("找到已配對設備: ${device.name ?: device.address}，正在連接...")
+            connectToDevice(device)
+            return
+        }
+
+        _statusMessage.tryEmit("搜尋中...（掃描所有 BLE 設備）")
 
         bleScanner = bluetoothAdapter.bluetoothLeScanner
         if (bleScanner == null) {
@@ -226,11 +253,30 @@ class NfcMaxConnectionManager(private val context: Context) {
 
         scanCallback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
-                val deviceName = result.device.name ?: return
-                if (deviceName.contains(DEVICE_NAME_FILTER, ignoreCase = true)) {
-                    _statusMessage.tryEmit("找到 $deviceName，正在連接...")
+                val device = result.device
+                val deviceName = device.name ?: ""
+
+                // Track all discovered devices with names
+                if (deviceName.isNotBlank()) {
+                    val current = _discoveredDevices.value.toMutableList()
+                    if (current.none { it.address == device.address }) {
+                        current.add(device)
+                        _discoveredDevices.value = current
+                        _statusMessage.tryEmit("發現: $deviceName (${device.address})")
+                    }
+                }
+
+                // Auto-connect if name matches
+                val nameMatch = DEVICE_NAME_KEYWORDS.any { deviceName.contains(it, ignoreCase = true) }
+
+                // Also check service UUIDs from advertisement
+                val serviceUuids = result.scanRecord?.serviceUuids
+                val uuidMatch = serviceUuids?.any { it.uuid == SERVICE_UUID } == true
+
+                if (nameMatch || uuidMatch) {
+                    _statusMessage.tryEmit("找到 ${deviceName.ifBlank { device.address }}，正在連接...")
                     stopScan()
-                    connectToDevice(result.device)
+                    connectToDevice(device)
                 }
             }
 
@@ -239,26 +285,24 @@ class NfcMaxConnectionManager(private val context: Context) {
             }
         }
 
-        val filters = listOf(
-            ScanFilter.Builder()
-                .setServiceUuid(ParcelUuid(SERVICE_UUID))
-                .build(),
-            ScanFilter.Builder()
-                .setDeviceName(DEVICE_NAME_FILTER)
-                .build()
-        )
-
         val settings = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
             .build()
 
+        // Scan without filters to find ALL BLE devices
         bleScanner?.startScan(null, settings, scanCallback)
 
         scope.launch {
             delay(SCAN_TIMEOUT_MS)
             if (_connectionState.value is NfcConnectionState.Scanning) {
                 stopScan()
-                _connectionState.value = NfcConnectionState.Error("搜尋逾時，找不到 NFC-Max")
+                val found = _discoveredDevices.value
+                if (found.isEmpty()) {
+                    _connectionState.value = NfcConnectionState.Error("搜尋逾時，未發現任何 BLE 設備。請確認 NFC-Max 已開機")
+                } else {
+                    val names = found.joinToString(", ") { "${it.name ?: "?"} (${it.address})" }
+                    _connectionState.value = NfcConnectionState.Error("找到 ${found.size} 個設備但無匹配: $names")
+                }
             }
         }
     }

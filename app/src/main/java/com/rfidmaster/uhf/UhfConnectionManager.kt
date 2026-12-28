@@ -28,7 +28,7 @@ class UhfConnectionManager(private val context: Context) {
 
     companion object {
         const val ACTION_USB_PERMISSION = "com.rfidmaster.USB_PERMISSION"
-        const val BAUD_RATE = 115200
+        const val BAUD_RATE = 9600
         val SUPPORTED_VIDS = setOf(0x1A86) // WCH CH340
         val SUPPORTED_PIDS = setOf(0xE129, 0x7523, 0x5523, 0x5512, 0xFE0C)
     }
@@ -52,6 +52,9 @@ class UhfConnectionManager(private val context: Context) {
 
     private val _inventoryResults = MutableSharedFlow<InventoryTag>(extraBufferCapacity = 256)
     val inventoryResults: SharedFlow<InventoryTag> = _inventoryResults
+
+    private val _statusMessage = MutableSharedFlow<String>(extraBufferCapacity = 16, replay = 1)
+    val statusMessage: SharedFlow<String> = _statusMessage
 
     private val receiveBuffer = ByteArrayOutputStream()
     private val pendingResponse = Channel<ProtocolFrame>(Channel.BUFFERED)
@@ -128,6 +131,13 @@ class UhfConnectionManager(private val context: Context) {
             val port = driver.ports[0]
             port.open(connection)
             port.setParameters(BAUD_RATE, 8, UsbSerialPort.STOPBITS_1, UsbSerialPort.PARITY_NONE)
+
+            // Set DTR and RTS (required for CH340 communication)
+            try {
+                port.dtr = true
+                port.rts = true
+            } catch (_: Exception) {}
+
             serialPort = port
 
             val manager = SerialInputOutputManager(port, object : SerialInputOutputManager.Listener {
@@ -143,6 +153,42 @@ class UhfConnectionManager(private val context: Context) {
             manager.start()
 
             _connectionState.value = ConnectionState.Connected
+            _statusMessage.tryEmit("USB 連線成功 (${BAUD_RATE}bps)，正在初始化...")
+
+            // Send reset command to initialize the reader (as the original SDK does)
+            scope.launch {
+                delay(300)
+                try {
+                    val resetResult = sendAndWait(UhfProtocol.cmdReset(), 2000)
+                    if (resetResult != null) {
+                        _statusMessage.tryEmit("讀寫器初始化完成 (9600bps)")
+                    } else {
+                        _statusMessage.tryEmit("9600bps 無回應，嘗試 115200bps...")
+                        try {
+                            port.setParameters(115200, 8, UsbSerialPort.STOPBITS_1, UsbSerialPort.PARITY_NONE)
+                            delay(300)
+                            val retryResult = sendAndWait(UhfProtocol.cmdReset(), 2000)
+                            if (retryResult != null) {
+                                _statusMessage.tryEmit("以 115200bps 連線成功")
+                            } else {
+                                // Try 57600 as last resort
+                                port.setParameters(57600, 8, UsbSerialPort.STOPBITS_1, UsbSerialPort.PARITY_NONE)
+                                delay(300)
+                                val lastResult = sendAndWait(UhfProtocol.cmdReset(), 2000)
+                                if (lastResult != null) {
+                                    _statusMessage.tryEmit("以 57600bps 連線成功")
+                                } else {
+                                    _statusMessage.tryEmit("讀寫器未回應，請重新插拔 USB")
+                                }
+                            }
+                        } catch (_: Exception) {
+                            _statusMessage.tryEmit("切換 baud rate 失敗")
+                        }
+                    }
+                } catch (_: Exception) {
+                    _statusMessage.tryEmit("初始化命令發送失敗")
+                }
+            }
         } catch (e: Exception) {
             _connectionState.value = ConnectionState.Error("連線失敗: ${e.message}")
         }
