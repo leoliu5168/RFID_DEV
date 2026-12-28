@@ -80,6 +80,16 @@ class NfcMaxConnectionManager(private val context: Context) {
     private val responseBuffer = mutableListOf<Byte>()
     private val responseChannel = Channel<ByteArray>(Channel.BUFFERED)
 
+    data class BleLogEntry(
+        val timestamp: Long = System.currentTimeMillis(),
+        val direction: String, // "TX" or "RX"
+        val hex: String,
+        val length: Int
+    )
+
+    private val _bleLog = MutableStateFlow<List<BleLogEntry>>(emptyList())
+    val bleLog: StateFlow<List<BleLogEntry>> = _bleLog.asStateFlow()
+
     private val gattCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
             when (newState) {
@@ -169,7 +179,21 @@ class NfcMaxConnectionManager(private val context: Context) {
         }
     }
 
+    private fun addLog(direction: String, data: ByteArray) {
+        val hex = data.joinToString(" ") { String.format("%02X", it) }
+        val entry = BleLogEntry(direction = direction, hex = hex, length = data.size)
+        val current = _bleLog.value.toMutableList()
+        current.add(0, entry)
+        if (current.size > 500) current.removeAt(current.size - 1)
+        _bleLog.value = current
+    }
+
+    fun clearLog() {
+        _bleLog.value = emptyList()
+    }
+
     private fun handleNotification(data: ByteArray) {
+        addLog("RX", data)
         synchronized(responseBuffer) {
             responseBuffer.addAll(data.toList())
             val frame = tryParseFrame(responseBuffer)
@@ -287,6 +311,8 @@ class NfcMaxConnectionManager(private val context: Context) {
 
         responseChannel.tryReceive()
 
+        addLog("TX", data)
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             gatt.writeCharacteristic(
                 characteristic,
@@ -305,6 +331,48 @@ class NfcMaxConnectionManager(private val context: Context) {
         return withTimeoutOrNull(RESPONSE_TIMEOUT_MS) {
             responseChannel.receive()
         }
+    }
+
+    suspend fun sendRawCommand(hexString: String): ByteArray? {
+        val bytes = hexString.replace(" ", "").chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        return sendCommand(bytes)
+    }
+
+    suspend fun runProbeSequence(): List<Pair<String, ByteArray?>> {
+        val results = mutableListOf<Pair<String, ByteArray?>>()
+        val probes = listOf(
+            "DeviceInfo [AB 01 00 AA]" to "AB010000AA",
+            "DeviceInfo [AB 01 00 AB]" to "AB010000AB",
+            "ReadIC [AB 10 00 BB]" to "AB100000BB",
+            "ReadID [AB 20 00 8B]" to "AB200000",
+            "Beep [AB 06 00 AD]" to "AB060000AD",
+            // Try different headers
+            "Alt: [BA 01 00 BB]" to "BA010000BB",
+            "Alt: [AA 01 00 AB]" to "AA010000AB",
+            // Try 6-byte frames (matches logcat length=6)
+            "6B: [AB 01 00 00 00 AA]" to "AB01000000AA",
+            "6B: [AB 10 00 00 00 BB]" to "AB10000000BB",
+            "6B: [AB 20 00 00 00 8B]" to "AB20000000",
+            // Try without header - raw APDU style
+            "Raw: [00 A4 04 00]" to "00A40400",
+            // Try simple single-byte commands
+            "Simple: [01]" to "01",
+            "Simple: [10]" to "10",
+            "Simple: [20]" to "20",
+        )
+
+        for ((name, hex) in probes) {
+            _statusMessage.tryEmit("探測: $name")
+            try {
+                val bytes = hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+                val response = sendCommand(bytes)
+                results.add(name to response)
+                delay(300)
+            } catch (e: Exception) {
+                results.add(name to null)
+            }
+        }
+        return results
     }
 
     suspend fun readIcCard(): NfcCardInfo? {

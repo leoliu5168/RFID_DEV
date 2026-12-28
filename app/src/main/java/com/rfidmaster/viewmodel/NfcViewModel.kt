@@ -38,6 +38,14 @@ class NfcViewModel(application: Application) : AndroidViewModel(application) {
     private val _activeCardType = MutableStateFlow(ActiveCardType.IC)
     val activeCardType: StateFlow<ActiveCardType> = _activeCardType.asStateFlow()
 
+    val bleLog = connectionManager.bleLog
+
+    private val _probeResults = MutableStateFlow<List<Pair<String, String>>>(emptyList())
+    val probeResults: StateFlow<List<Pair<String, String>>> = _probeResults.asStateFlow()
+
+    private val _isProbing = MutableStateFlow(false)
+    val isProbing: StateFlow<Boolean> = _isProbing.asStateFlow()
+
     enum class ActiveCardType { IC, ID }
 
     fun connect() {
@@ -125,6 +133,42 @@ class NfcViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _deviceInfo.value = connectionManager.getDeviceInfo()
         }
+    }
+
+    fun sendRawCommand(hex: String) {
+        viewModelScope.launch {
+            val response = connectionManager.sendRawCommand(hex)
+            if (response != null) {
+                val respHex = response.joinToString(" ") { String.format("%02X", it) }
+                _probeResults.value = _probeResults.value + ("Manual: $hex" to "Response: $respHex")
+            } else {
+                _probeResults.value = _probeResults.value + ("Manual: $hex" to "No response (timeout)")
+            }
+        }
+    }
+
+    fun runProbe() {
+        viewModelScope.launch {
+            _isProbing.value = true
+            _probeResults.value = emptyList()
+            val results = connectionManager.runProbeSequence()
+            _probeResults.value = results.map { (name, response) ->
+                if (response != null) {
+                    name to "Response: ${response.joinToString(" ") { String.format("%02X", it) }}"
+                } else {
+                    name to "No response"
+                }
+            }
+            _isProbing.value = false
+        }
+    }
+
+    fun clearLog() {
+        connectionManager.clearLog()
+    }
+
+    fun clearProbeResults() {
+        _probeResults.value = emptyList()
     }
 
     override fun onCleared() {

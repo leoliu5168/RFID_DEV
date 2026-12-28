@@ -52,6 +52,7 @@ enum class UhfScreen(val label: String, val selectedIcon: ImageVector, val unsel
 enum class NfcScreen(val label: String, val selectedIcon: ImageVector, val unselectedIcon: ImageVector) {
     READ("讀卡", Icons.Filled.Nfc, Icons.Outlined.Nfc),
     COPY("複製", Icons.Filled.ContentCopy, Icons.Outlined.ContentCopy),
+    DEBUG("除錯", Icons.Filled.Code, Icons.Outlined.Code),
     SETTINGS("設定", Icons.Filled.Settings, Icons.Outlined.Settings),
 }
 
@@ -84,6 +85,9 @@ fun RFIDMasterApp(
     val nfcActiveCardType by nfcViewModel.activeCardType.collectAsState()
     val nfcDeviceInfo by nfcViewModel.deviceInfo.collectAsState()
     val nfcIsConnected = nfcConnectionState is NfcConnectionState.Connected
+    val bleLog by nfcViewModel.bleLog.collectAsState()
+    val probeResults by nfcViewModel.probeResults.collectAsState()
+    val nfcIsProbing by nfcViewModel.isProbing.collectAsState()
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(deviceMode) {
@@ -232,6 +236,16 @@ fun RFIDMasterApp(
                             onReadSource = { nfcViewModel.readSourceCard() },
                             onWriteTarget = { nfcViewModel.writeTargetCard() },
                             onReset = { nfcViewModel.resetCopyState() }
+                        )
+                        NfcScreen.DEBUG -> BleDebugScreen(
+                            isConnected = nfcIsConnected,
+                            bleLog = bleLog,
+                            probeResults = probeResults,
+                            isProbing = nfcIsProbing,
+                            onRunProbe = { nfcViewModel.runProbe() },
+                            onSendCommand = { nfcViewModel.sendRawCommand(it) },
+                            onClearLog = { nfcViewModel.clearLog() },
+                            onClearProbe = { nfcViewModel.clearProbeResults() }
                         )
                         NfcScreen.SETTINGS -> NfcSettingsScreen(
                             deviceInfo = nfcDeviceInfo,
