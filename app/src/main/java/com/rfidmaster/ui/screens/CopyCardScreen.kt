@@ -1,11 +1,12 @@
 package com.rfidmaster.ui.screens
 
 import androidx.compose.animation.*
-import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -13,7 +14,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -34,204 +34,325 @@ fun CopyCardScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp)
     ) {
         Text(
             "卡片複製",
             style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.Bold,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 24.dp)
+            modifier = Modifier.padding(bottom = 16.dp)
         )
 
-        // ── Visual Flow ────────────────────────────────────────────
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
-            )
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                // Step 1: Source Card
-                StepIndicator(
-                    stepNumber = 1,
-                    title = "讀取來源卡",
-                    subtitle = "將來源 UHF 卡放在讀卡器上",
-                    isActive = copyState is CopyState.Idle || copyState is CopyState.ReadingSource,
-                    isComplete = copyState is CopyState.SourceRead ||
-                            copyState is CopyState.WritingTarget ||
-                            copyState is CopyState.CopySuccess,
-                    isLoading = copyState is CopyState.ReadingSource
-                )
+        // ── Top: Read Section ──────────────────────────────────────
+        ReadSection(
+            copyState = copyState,
+            isConnected = isConnected,
+            onReadSource = onReadSource
+        )
 
-                // Arrow
-                Icon(
-                    Icons.Default.ArrowDownward,
-                    contentDescription = null,
-                    modifier = Modifier.padding(vertical = 8.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                )
+        Spacer(Modifier.height(16.dp))
 
-                // EPC Data Display
-                AnimatedVisibility(
-                    visible = copyState is CopyState.SourceRead ||
-                            copyState is CopyState.WritingTarget ||
-                            copyState is CopyState.CopySuccess,
-                    enter = fadeIn() + expandVertically(),
-                    exit = fadeOut() + shrinkVertically()
+        // ── Bottom: Write Section ──────────────────────────────────
+        WriteSection(
+            copyState = copyState,
+            isConnected = isConnected,
+            onWriteTarget = onWriteTarget,
+            onReset = onReset
+        )
+    }
+}
+
+@Composable
+private fun ReadSection(
+    copyState: CopyState,
+    isConnected: Boolean,
+    onReadSource: () -> Unit
+) {
+    val sourceEpc = when (copyState) {
+        is CopyState.SourceRead -> copyState.epcHex
+        is CopyState.WritingTarget -> copyState.epcHex
+        is CopyState.Verifying -> copyState.epcHex
+        is CopyState.Verified -> copyState.sourceHex
+        is CopyState.CopyError -> copyState.epcHex
+        else -> null
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+        )
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary),
+                    contentAlignment = Alignment.Center
                 ) {
-                    val epcHex = when (copyState) {
-                        is CopyState.SourceRead -> copyState.epcHex
-                        is CopyState.WritingTarget -> "--"
-                        is CopyState.CopySuccess -> "--"
-                        else -> ""
-                    }
-                    if (copyState is CopyState.SourceRead) {
-                        Card(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 8.dp),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer
-                            )
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(16.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Text(
-                                    "EPC 數據",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
-                                )
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    text = copyState.epcHex,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
-                        }
-                    }
+                    Text("1", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 }
-
-                // Arrow
-                Icon(
-                    Icons.Default.ArrowDownward,
-                    contentDescription = null,
-                    modifier = Modifier.padding(vertical = 8.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                )
-
-                // Step 2: Target Card
-                StepIndicator(
-                    stepNumber = 2,
-                    title = "寫入目標卡",
-                    subtitle = "將空白 UHF 卡放在讀卡器上",
-                    isActive = copyState is CopyState.SourceRead || copyState is CopyState.WritingTarget,
-                    isComplete = copyState is CopyState.CopySuccess,
-                    isLoading = copyState is CopyState.WritingTarget
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    "讀取來源卡",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
                 )
             }
-        }
 
-        Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "將來源 UHF 標籤放在讀卡器上，按下讀取",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
 
-        // ── Result Message ─────────────────────────────────────────
-        AnimatedVisibility(
-            visible = copyState is CopyState.CopySuccess || copyState is CopyState.CopyError,
-            enter = fadeIn() + slideInVertically(),
-            exit = fadeOut()
-        ) {
-            val (icon, color, msg) = when (copyState) {
-                is CopyState.CopySuccess -> Triple(Icons.Default.CheckCircle, Color(0xFF16A34A), "卡片複製成功！")
-                is CopyState.CopyError -> Triple(Icons.Default.Error, Color(0xFFDC2626), copyState.message)
-                else -> Triple(Icons.Default.Info, Color.Gray, "")
-            }
+            Spacer(Modifier.height(12.dp))
 
+            // EPC display area
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(containerColor = color.copy(alpha = 0.1f))
+                colors = CardDefaults.cardColors(
+                    containerColor = if (sourceEpc != null)
+                        MaterialTheme.colorScheme.primaryContainer
+                    else
+                        MaterialTheme.colorScheme.surface
+                )
             ) {
-                Row(
-                    modifier = Modifier.padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Icon(icon, contentDescription = null, tint = color)
-                    Spacer(Modifier.width(12.dp))
-                    Text(msg, color = color, fontWeight = FontWeight.Medium)
+                    Text(
+                        "來源 EPC",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    if (copyState is CopyState.ReadingSource) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(24.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "讀取中...",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else if (sourceEpc != null) {
+                        Text(
+                            text = sourceEpc,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            textAlign = TextAlign.Center
+                        )
+                    } else {
+                        Text(
+                            "尚未讀取",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                        )
+                    }
                 }
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            Button(
+                onClick = onReadSource,
+                enabled = isConnected && copyState !is CopyState.ReadingSource
+                        && copyState !is CopyState.WritingTarget
+                        && copyState !is CopyState.Verifying,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Icon(Icons.Default.Nfc, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    if (sourceEpc != null) "重新讀取" else "讀取來源卡",
+                    fontWeight = FontWeight.SemiBold
+                )
             }
         }
+    }
+}
 
-        Spacer(Modifier.weight(1f))
+@Composable
+private fun WriteSection(
+    copyState: CopyState,
+    isConnected: Boolean,
+    onWriteTarget: () -> Unit,
+    onReset: () -> Unit
+) {
+    val hasSource = copyState is CopyState.SourceRead || copyState is CopyState.Verified
+            || copyState is CopyState.CopyError
 
-        // ── Action Buttons ─────────────────────────────────────────
-        when (copyState) {
-            is CopyState.Idle, is CopyState.CopyError -> {
-                Button(
-                    onClick = onReadSource,
-                    enabled = isConnected,
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+        )
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(56.dp),
-                    shape = RoundedCornerShape(16.dp)
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (hasSource) Color(0xFF16A34A)
+                            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
+                        ),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Default.Nfc, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("讀取來源卡", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text("2", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 }
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    "寫入目標卡",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
             }
-            is CopyState.ReadingSource, is CopyState.WritingTarget -> {
-                CircularProgressIndicator(modifier = Modifier.padding(16.dp))
-                Text("處理中...", style = MaterialTheme.typography.bodyMedium)
-            }
-            is CopyState.SourceRead -> {
-                Button(
-                    onClick = onWriteTarget,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(56.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF16A34A))
-                ) {
-                    Icon(Icons.Default.ContentCopy, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("寫入目標卡", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "將空白 UHF 標籤放在讀卡器上，按下寫入",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Spacer(Modifier.height(12.dp))
+
+            // Write status area
+            when (copyState) {
+                is CopyState.WritingTarget -> {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.tertiaryContainer
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Text("寫入中...", fontWeight = FontWeight.Medium)
+                        }
+                    }
                 }
+                is CopyState.Verifying -> {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.tertiaryContainer
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Text("驗證中，正在重新讀取...", fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+                is CopyState.Verified -> {
+                    VerificationResultCard(
+                        matched = copyState.matched,
+                        sourceHex = copyState.sourceHex,
+                        verifyHex = copyState.verifyHex
+                    )
+                }
+                is CopyState.CopyError -> {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = Color(0xFFDC2626).copy(alpha = 0.1f)
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Default.Error,
+                                contentDescription = null,
+                                tint = Color(0xFFDC2626)
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                copyState.message,
+                                color = Color(0xFFDC2626),
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+                else -> {}
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            // Write button
+            Button(
+                onClick = onWriteTarget,
+                enabled = isConnected && hasSource
+                        && copyState !is CopyState.WritingTarget
+                        && copyState !is CopyState.Verifying,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF16A34A))
+            ) {
+                Icon(
+                    Icons.Default.ContentCopy,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text("寫入目標卡", fontWeight = FontWeight.SemiBold)
+            }
+
+            // Reset button (show after any result)
+            if (copyState is CopyState.Verified || copyState is CopyState.CopyError) {
                 Spacer(Modifier.height(8.dp))
                 OutlinedButton(
                     onClick = onReset,
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp)
+                    shape = RoundedCornerShape(12.dp)
                 ) {
-                    Text("重新開始")
-                }
-            }
-            is CopyState.CopySuccess -> {
-                Button(
-                    onClick = onReset,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(56.dp),
-                    shape = RoundedCornerShape(16.dp)
-                ) {
-                    Icon(Icons.Default.Refresh, contentDescription = null)
+                    Icon(
+                        Icons.Default.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
                     Spacer(Modifier.width(8.dp))
-                    Text("再複製一張", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text("重新開始")
                 }
             }
         }
@@ -239,64 +360,64 @@ fun CopyCardScreen(
 }
 
 @Composable
-private fun StepIndicator(
-    stepNumber: Int,
-    title: String,
-    subtitle: String,
-    isActive: Boolean,
-    isComplete: Boolean,
-    isLoading: Boolean
+private fun VerificationResultCard(
+    matched: Boolean,
+    sourceHex: String,
+    verifyHex: String
 ) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        // Circle
-        val bgColor = when {
-            isComplete -> Color(0xFF16A34A)
-            isActive -> MaterialTheme.colorScheme.primary
-            else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
-        }
+    val bgColor = if (matched) Color(0xFF16A34A).copy(alpha = 0.1f)
+    else Color(0xFFDC2626).copy(alpha = 0.1f)
+    val fgColor = if (matched) Color(0xFF16A34A) else Color(0xFFDC2626)
 
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .clip(CircleShape)
-                .background(bgColor),
-            contentAlignment = Alignment.Center
-        ) {
-            if (isLoading) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(24.dp),
-                    color = Color.White,
-                    strokeWidth = 2.dp
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = bgColor)
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    if (matched) Icons.Default.CheckCircle else Icons.Default.Error,
+                    contentDescription = null,
+                    tint = fgColor,
+                    modifier = Modifier.size(24.dp)
                 )
-            } else if (isComplete) {
-                Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
-            } else {
+                Spacer(Modifier.width(10.dp))
                 Text(
-                    "$stepNumber",
-                    color = Color.White,
+                    if (matched) "燒錄成功！卡號一致" else "燒錄異常！卡號不一致",
+                    color = fgColor,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp
+                    style = MaterialTheme.typography.titleSmall
                 )
             }
-        }
 
-        Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.height(12.dp))
 
-        Column {
             Text(
-                title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
-                color = if (isActive) MaterialTheme.colorScheme.onSurface
-                else MaterialTheme.colorScheme.onSurfaceVariant
+                "來源卡號",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Text(
-                subtitle,
+                sourceHex,
                 style = MaterialTheme.typography.bodySmall,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Medium
+            )
+
+            Spacer(Modifier.height(6.dp))
+
+            Text(
+                "目標卡號 (驗證)",
+                style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                verifyHex,
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Medium,
+                color = if (matched) fgColor else Color(0xFFDC2626)
             )
         }
     }

@@ -94,7 +94,6 @@ enum class DeviceMode(val label: String, val icon: ImageVector) {
 }
 
 enum class UhfScreen(val label: String, val selectedIcon: ImageVector, val unselectedIcon: ImageVector) {
-    INVENTORY("盤存", Icons.Filled.Sensors, Icons.Outlined.Sensors),
     COPY("複製", Icons.Filled.ContentCopy, Icons.Outlined.ContentCopy),
     SETTINGS("設定", Icons.Filled.Settings, Icons.Outlined.Settings),
 }
@@ -114,19 +113,16 @@ fun RFIDMasterApp(
     nfcViewModel: NfcViewModel = viewModel()
 ) {
     var deviceMode by remember { mutableStateOf(DeviceMode.UHF) }
-    var currentUhfScreen by remember { mutableStateOf(UhfScreen.INVENTORY) }
+    var currentUhfScreen by remember { mutableStateOf(UhfScreen.COPY) }
     var currentNfcScreen by remember { mutableStateOf(NfcScreen.READ) }
 
     // UHF state
     val uhfConnectionState by uhfViewModel.connectionState.collectAsState()
-    val inventoryTags by uhfViewModel.inventoryTags.collectAsState()
-    val totalReads by uhfViewModel.totalReads.collectAsState()
-    val uhfIsScanning by uhfViewModel.isScanning.collectAsState()
     val firmware by uhfViewModel.firmwareVersion.collectAsState()
     val power by uhfViewModel.outputPower.collectAsState()
     val temperature by uhfViewModel.temperature.collectAsState()
     val uhfCopyState by uhfViewModel.copyState.collectAsState()
-    val uhfIsConnected = uhfConnectionState is UhfConnectionManager.ConnectionState.Connected
+    val uhfIsReady by uhfViewModel.isReady.collectAsState()
 
     // NFC state
     val nfcConnectionState by nfcViewModel.connectionState.collectAsState()
@@ -221,10 +217,9 @@ fun RFIDMasterApp(
                 .padding(innerPadding)
         ) {
             when (deviceMode) {
-                DeviceMode.UHF -> UhfConnectionBar(
+                DeviceMode.UHF -> UhfStatusBar(
                     state = uhfConnectionState,
-                    onConnect = { uhfViewModel.connect() },
-                    onDisconnect = { uhfViewModel.disconnect() }
+                    isReady = uhfIsReady
                 )
                 DeviceMode.NFC -> NfcConnectionBar(
                     state = nfcConnectionState,
@@ -246,18 +241,9 @@ fun RFIDMasterApp(
             ) { screenKey ->
                 when {
                     screenKey.startsWith("uhf_") -> when (currentUhfScreen) {
-                        UhfScreen.INVENTORY -> InventoryScreen(
-                            tags = inventoryTags,
-                            totalReads = totalReads,
-                            isScanning = uhfIsScanning,
-                            isConnected = uhfIsConnected,
-                            onStartScan = { uhfViewModel.startInventory() },
-                            onStopScan = { uhfViewModel.stopInventory() },
-                            onClear = { uhfViewModel.clearInventory() }
-                        )
                         UhfScreen.COPY -> CopyCardScreen(
                             copyState = uhfCopyState,
-                            isConnected = uhfIsConnected,
+                            isConnected = uhfIsReady,
                             onReadSource = { uhfViewModel.readSourceCard() },
                             onWriteTarget = { uhfViewModel.writeTargetCard() },
                             onReset = { uhfViewModel.resetCopyState() }
@@ -266,7 +252,7 @@ fun RFIDMasterApp(
                             firmware = firmware,
                             power = power,
                             temperature = temperature,
-                            isConnected = uhfIsConnected,
+                            isConnected = uhfIsReady,
                             onPowerChange = { uhfViewModel.setOutputPower(it) }
                         )
                     }
@@ -361,37 +347,53 @@ private fun DeviceModeSwitcher(
 }
 
 @Composable
-private fun UhfConnectionBar(
+private fun UhfStatusBar(
     state: UhfConnectionManager.ConnectionState,
-    onConnect: () -> Unit,
-    onDisconnect: () -> Unit
+    isReady: Boolean
 ) {
-    val (statusText, statusColor, isConnected) = when (state) {
-        is UhfConnectionManager.ConnectionState.Connected -> Triple(
-            "UHF 已連接",
-            MaterialTheme.colorScheme.primary,
-            true
+    val (statusText, statusColor) = when (state) {
+        is UhfConnectionManager.ConnectionState.Connected -> {
+            if (isReady) Pair("UHF 已就緒", MaterialTheme.colorScheme.primary)
+            else Pair("UHF 初始化中...", MaterialTheme.colorScheme.tertiary)
+        }
+        is UhfConnectionManager.ConnectionState.Connecting -> Pair(
+            "正在連接 UHF...",
+            MaterialTheme.colorScheme.tertiary
         )
-        is UhfConnectionManager.ConnectionState.Connecting -> Triple(
-            "正在連接 USB...",
-            MaterialTheme.colorScheme.tertiary,
-            false
-        )
-        is UhfConnectionManager.ConnectionState.Error -> Triple(
+        is UhfConnectionManager.ConnectionState.Error -> Pair(
             state.message,
-            MaterialTheme.colorScheme.error,
-            false
+            MaterialTheme.colorScheme.error
         )
-        else -> Triple("UHF 未連接", MaterialTheme.colorScheme.outline, false)
+        else -> Pair("UHF 未連接 — 請插入讀寫器", MaterialTheme.colorScheme.outline)
     }
 
-    ConnectionBarContent(
-        statusText = statusText,
-        statusColor = statusColor,
-        isConnected = isConnected,
-        onConnect = onConnect,
-        onDisconnect = onDisconnect
-    )
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = statusColor.copy(alpha = 0.1f)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = statusColor,
+                modifier = Modifier.size(8.dp)
+            ) {}
+            Spacer(Modifier.width(8.dp))
+            Text(
+                statusText,
+                style = MaterialTheme.typography.bodySmall,
+                color = statusColor,
+                fontWeight = FontWeight.Medium
+            )
+        }
+    }
 }
 
 @Composable
@@ -424,23 +426,6 @@ private fun NfcConnectionBar(
         else -> Triple("NFC-Max 未連接", MaterialTheme.colorScheme.outline, false)
     }
 
-    ConnectionBarContent(
-        statusText = statusText,
-        statusColor = statusColor,
-        isConnected = isConnected,
-        onConnect = onConnect,
-        onDisconnect = onDisconnect
-    )
-}
-
-@Composable
-private fun ConnectionBarContent(
-    statusText: String,
-    statusColor: androidx.compose.ui.graphics.Color,
-    isConnected: Boolean,
-    onConnect: () -> Unit,
-    onDisconnect: () -> Unit
-) {
     Surface(
         modifier = Modifier
             .fillMaxWidth()

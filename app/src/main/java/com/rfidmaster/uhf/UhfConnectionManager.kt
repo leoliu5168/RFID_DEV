@@ -61,15 +61,28 @@ class UhfConnectionManager(private val context: Context) {
 
     private val usbReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context, intent: Intent) {
-            if (intent.action == ACTION_USB_PERMISSION) {
-                val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-                if (granted) {
-                    scope.launch { openConnection() }
-                } else {
-                    _connectionState.value = ConnectionState.Error("USB 權限被拒絕")
+            when (intent.action) {
+                ACTION_USB_PERMISSION -> {
+                    val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+                    if (granted) {
+                        scope.launch { openConnection() }
+                    } else {
+                        _connectionState.value = ConnectionState.Error("USB 權限被拒絕")
+                    }
                 }
-            } else if (intent.action == UsbManager.ACTION_USB_DEVICE_DETACHED) {
-                disconnect()
+                UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
+                    // Auto-connect on USB plug-in
+                    scope.launch {
+                        delay(500) // Brief delay for USB to settle
+                        if (_connectionState.value !is ConnectionState.Connected) {
+                            connect()
+                        }
+                    }
+                }
+                UsbManager.ACTION_USB_DEVICE_DETACHED -> {
+                    disconnect()
+                    _statusMessage.tryEmit("UHF 讀寫器已拔除")
+                }
             }
         }
     }
@@ -77,18 +90,29 @@ class UhfConnectionManager(private val context: Context) {
     init {
         val filter = IntentFilter().apply {
             addAction(ACTION_USB_PERMISSION)
+            addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
         }
         context.registerReceiver(usbReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
     }
 
+    fun autoConnect() {
+        val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
+        if (findUhfDevice(usbManager) != null) {
+            connect()
+        }
+    }
+
     fun connect() {
+        if (_connectionState.value is ConnectionState.Connected ||
+            _connectionState.value is ConnectionState.Connecting) return
+
         _connectionState.value = ConnectionState.Connecting
         val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
 
         val device = findUhfDevice(usbManager)
         if (device == null) {
-            _connectionState.value = ConnectionState.Error("未找到 UHF 讀寫器，請連接設備")
+            _connectionState.value = ConnectionState.Disconnected
             return
         }
 

@@ -4,9 +4,8 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.rfidmaster.protocol.HexUtils
-import com.rfidmaster.protocol.UhfProtocol
-import com.rfidmaster.uhf.InventoryTag
 import com.rfidmaster.uhf.UhfConnectionManager
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 
@@ -25,41 +24,37 @@ class UhfViewModel(application: Application) : AndroidViewModel(application) {
     private val _temperature = MutableStateFlow<Int?>(null)
     val temperature: StateFlow<Int?> = _temperature
 
-    private val _inventoryTags = MutableStateFlow<List<InventoryTag>>(emptyList())
-    val inventoryTags: StateFlow<List<InventoryTag>> = _inventoryTags
-
-    private val _isScanning = MutableStateFlow(false)
-    val isScanning: StateFlow<Boolean> = _isScanning
-
-    private val _totalReads = MutableStateFlow(0L)
-    val totalReads: StateFlow<Long> = _totalReads
-
     sealed class CopyState {
         data object Idle : CopyState()
         data object ReadingSource : CopyState()
         data class SourceRead(val epcHex: String, val epcData: ByteArray) : CopyState()
-        data object WritingTarget : CopyState()
-        data object CopySuccess : CopyState()
-        data class CopyError(val message: String) : CopyState()
+        data class WritingTarget(val epcHex: String) : CopyState()
+        data class Verifying(val epcHex: String) : CopyState()
+        data class Verified(val sourceHex: String, val verifyHex: String, val matched: Boolean) : CopyState()
+        data class CopyError(val message: String, val epcHex: String? = null) : CopyState()
     }
 
     private val _copyState = MutableStateFlow<CopyState>(CopyState.Idle)
     val copyState: StateFlow<CopyState> = _copyState
+
+    private val _isReady = MutableStateFlow(false)
+    val isReady: StateFlow<Boolean> = _isReady
 
     private val _statusMessage = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val statusMessage: SharedFlow<String> = _statusMessage
 
     init {
         viewModelScope.launch {
-            connectionManager.inventoryResults.collect { tag ->
-                addOrUpdateTag(tag)
-            }
-        }
-
-        viewModelScope.launch {
             connectionState.collect { state ->
                 if (state is UhfConnectionManager.ConnectionState.Connected) {
                     fetchDeviceInfo()
+                } else {
+                    _isReady.value = false
+                    if (state is UhfConnectionManager.ConnectionState.Disconnected) {
+                        _firmwareVersion.value = null
+                        _outputPower.value = null
+                        _temperature.value = null
+                    }
                 }
             }
         }
@@ -69,15 +64,9 @@ class UhfViewModel(application: Application) : AndroidViewModel(application) {
                 _statusMessage.emit(msg)
             }
         }
-    }
 
-    fun connect() {
-        connectionManager.connect()
-    }
-
-    fun disconnect() {
-        _isScanning.value = false
-        connectionManager.disconnect()
+        // Auto-connect on start if device is already plugged in
+        connectionManager.autoConnect()
     }
 
     private suspend fun fetchDeviceInfo() {
@@ -94,6 +83,7 @@ class UhfViewModel(application: Application) : AndroidViewModel(application) {
             if (temp != null) append(" | 溫度: ${temp}°C")
         }
         _statusMessage.emit(info)
+        _isReady.value = true
     }
 
     fun setOutputPower(power: Int) {
@@ -107,44 +97,6 @@ class UhfViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun startInventory() {
-        viewModelScope.launch {
-            _inventoryTags.value = emptyList()
-            _totalReads.value = 0
-            _isScanning.value = true
-            _statusMessage.emit("開始盤存...")
-            connectionManager.startInventory()
-        }
-    }
-
-    fun stopInventory() {
-        viewModelScope.launch {
-            connectionManager.stopInventory()
-            _isScanning.value = false
-            _statusMessage.emit("盤存停止，共 ${_totalReads.value} 次讀取")
-        }
-    }
-
-    fun clearInventory() {
-        _inventoryTags.value = emptyList()
-        _totalReads.value = 0
-    }
-
-    private fun addOrUpdateTag(tag: InventoryTag) {
-        val current = _inventoryTags.value.toMutableList()
-        val existing = current.indexOfFirst { it.epcHex == tag.epcHex }
-        if (existing >= 0) {
-            current[existing] = current[existing].copy(
-                rssi = tag.rssi,
-                count = current[existing].count + 1
-            )
-        } else {
-            current.add(tag)
-        }
-        _inventoryTags.value = current
-        _totalReads.value = current.sumOf { it.count }
-    }
-
     fun readSourceCard() {
         viewModelScope.launch {
             _copyState.value = CopyState.ReadingSource
@@ -154,9 +106,11 @@ class UhfViewModel(application: Application) : AndroidViewModel(application) {
             if (epcData != null) {
                 val hex = HexUtils.bytesToHexSpaced(epcData)
                 _copyState.value = CopyState.SourceRead(hex, epcData)
-                _statusMessage.emit("來源卡讀取成功: $hex")
+                _statusMessage.emit("來源卡讀取成功")
             } else {
-                _copyState.value = CopyState.CopyError("讀取失敗，請確認卡片位置")
+                val prevHex = (_copyState.value as? CopyState.SourceRead)?.epcHex
+                    ?: (_copyState.value as? CopyState.CopyError)?.epcHex
+                _copyState.value = CopyState.CopyError("讀取失敗，請確認標籤位置", prevHex)
                 _statusMessage.emit("來源卡讀取失敗")
             }
         }
@@ -165,18 +119,50 @@ class UhfViewModel(application: Application) : AndroidViewModel(application) {
     fun writeTargetCard() {
         viewModelScope.launch {
             val current = _copyState.value
-            if (current !is CopyState.SourceRead) return@launch
+            val epcData: ByteArray
+            val epcHex: String
+            when (current) {
+                is CopyState.SourceRead -> { epcData = current.epcData; epcHex = current.epcHex }
+                is CopyState.Verified -> {
+                    val prevSource = current.sourceHex
+                    try { epcData = HexUtils.hexToBytes(prevSource) } catch (_: Exception) { return@launch }
+                    epcHex = prevSource
+                }
+                is CopyState.CopyError -> {
+                    val hex = current.epcHex ?: return@launch
+                    try { epcData = HexUtils.hexToBytes(hex) } catch (_: Exception) { return@launch }
+                    epcHex = hex
+                }
+                else -> return@launch
+            }
 
-            _copyState.value = CopyState.WritingTarget
-            _statusMessage.emit("請將目標卡放在讀卡器上...")
+            _copyState.value = CopyState.WritingTarget(epcHex)
+            _statusMessage.emit("正在寫入目標卡...")
 
-            val success = connectionManager.writeEpcForCopy(current.epcData)
+            val success = connectionManager.writeEpcForCopy(epcData)
             if (success) {
-                _copyState.value = CopyState.CopySuccess
-                _statusMessage.emit("卡片複製成功！")
+                // Auto-verify: read back the target card
+                _copyState.value = CopyState.Verifying(epcHex)
+                _statusMessage.emit("寫入完成，正在驗證...")
+                delay(500)
+
+                val verifyData = connectionManager.readEpcForCopy()
+                if (verifyData != null) {
+                    val verifyHex = HexUtils.bytesToHexSpaced(verifyData)
+                    val matched = epcHex == verifyHex
+                    _copyState.value = CopyState.Verified(epcHex, verifyHex, matched)
+                    if (matched) {
+                        _statusMessage.emit("燒錄成功！卡號驗證一致")
+                    } else {
+                        _statusMessage.emit("燒錄後卡號不一致，請重試")
+                    }
+                } else {
+                    _copyState.value = CopyState.Verified(epcHex, "(無法讀取)", false)
+                    _statusMessage.emit("寫入後無法驗證，請手動確認")
+                }
             } else {
-                _copyState.value = CopyState.CopyError("寫入失敗，請確認目標卡片")
-                _statusMessage.emit("卡片複製失敗")
+                _copyState.value = CopyState.CopyError("寫入失敗，請確認目標卡片", epcHex)
+                _statusMessage.emit("卡片寫入失敗")
             }
         }
     }
