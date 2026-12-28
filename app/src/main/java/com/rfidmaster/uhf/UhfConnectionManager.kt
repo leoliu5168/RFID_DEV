@@ -433,9 +433,10 @@ class UhfConnectionManager(private val context: Context) {
     suspend fun writeEpcForCopy(epcData: ByteArray): Boolean {
         val resp = sendAndWait(UhfProtocol.cmdWriteEpcForCopy(epcData), 1500) ?: return false
         val d = resp.data
-        // Single-byte success (0x10) or multi-byte RfidRWData with tagCount > 0
+        // Single-byte response = return code
         if (d.size == 1) return d[0] == UhfProtocol.ReturnCode.SUCCESS
-        if (d.size < 2) return false
+        // Multi-byte must be valid RfidRWData: tagCount(2)+dataLen(1)+pc(2)+...+trailing(4) = min 9
+        if (d.size < 9) return false
         val tagCount = ((d[0].toInt() and 0xFF) shl 8) or (d[1].toInt() and 0xFF)
         return tagCount > 0
     }
