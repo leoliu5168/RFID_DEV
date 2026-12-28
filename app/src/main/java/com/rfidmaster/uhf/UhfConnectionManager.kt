@@ -196,6 +196,15 @@ class UhfConnectionManager(private val context: Context) {
 
     fun disconnect() {
         try {
+            // Send stop inventory + reset before closing to stop the reader beeping
+            serialPort?.let { port ->
+                try {
+                    port.write(UhfProtocol.cmdStopInventory(), 500)
+                    Thread.sleep(50)
+                    port.write(UhfProtocol.cmdReset(), 500)
+                    Thread.sleep(50)
+                } catch (_: Exception) {}
+            }
             ioManager?.stop()
             ioManager = null
             serialPort?.close()
@@ -290,77 +299,55 @@ class UhfConnectionManager(private val context: Context) {
     private fun parseInventoryResponse(frame: ProtocolFrame): InventoryTag? {
         val data = frame.data
         if (data.isEmpty()) return null
-
-        // First byte is return code for some responses
+        // Single-byte response = status/error, not a tag
         if (data.size == 1) return null
-
-        // Check if first byte is a return code (error)
-        if (data[0] == UhfProtocol.ReturnCode.NO_TAG ||
-            data[0] == UhfProtocol.ReturnCode.FAIL) return null
+        // Original SDK skips responses with length <= 11
+        if (data.size <= 11) return null
 
         try {
-            // For real-time inventory, response format varies by firmware:
-            // Format A (with antenna/rssi/freq): antenna(1) + pc(2) + epc(var) + rssi(4) + freq(3)
-            // Format B (simple): returnCode(1) + pc(2) + epc(var) + rssi(1)
-            // Format C (minimal): returnCode(1) + epc(var)
+            // Format from original SDK (RfidInventoryDataModel):
+            // antenna(1) + pc(2) + epc(epcLen) + rssi(4) + freq(3)
+            // epcLen = totalLen - 1 - 2 - 4 - 3 = totalLen - 10
+            val antenna = data[0].toInt() and 0xFF
+            val pc = data.copyOfRange(1, 3)
+            val epcLen = data.size - 10
+            if (epcLen <= 0 || epcLen > 62) return null
+            val epc = data.copyOfRange(3, 3 + epcLen)
+            val rssiBytes = data.copyOfRange(data.size - 7, data.size - 3)
+            val rssi = ((rssiBytes[0].toInt() and 0xFF) shl 8) or (rssiBytes[1].toInt() and 0xFF)
+            val freq = ((data[data.size - 3].toInt() and 0xFF) shl 16) or
+                    ((data[data.size - 2].toInt() and 0xFF) shl 8) or
+                    (data[data.size - 1].toInt() and 0xFF)
 
-            if (data.size >= 10) {
-                // Try Format A: antenna(1) + pc(2) + epc(N) + rssi(4) + freq(3)
-                val antenna = data[0].toInt() and 0xFF
-                val pc = data.copyOfRange(1, 3)
-                val epcLen = data.size - 1 - 2 - 4 - 3
-                if (epcLen > 0 && epcLen <= 62) {
-                    val epc = data.copyOfRange(3, 3 + epcLen)
-                    val rssiOffset = 3 + epcLen
-                    val rssi = ((data[rssiOffset].toInt() and 0xFF) shl 8) or
-                            (data[rssiOffset + 1].toInt() and 0xFF)
-                    val freqOffset = rssiOffset + 4
-                    val freq = if (freqOffset + 2 < data.size) {
-                        ((data[freqOffset].toInt() and 0xFF) shl 16) or
-                                ((data[freqOffset + 1].toInt() and 0xFF) shl 8) or
-                                (data[freqOffset + 2].toInt() and 0xFF)
-                    } else 0
-
-                    return InventoryTag(
-                        epc = epc,
-                        pc = pc,
-                        rssi = rssi,
-                        antenna = antenna,
-                        frequency = freq
-                    )
-                }
-            }
-
-            // Try Format B: simpler format with just return code + EPC data
-            if (data.size >= 4) {
-                val epc = data.copyOfRange(1, data.size)
-                return InventoryTag(
-                    epc = epc,
-                    pc = byteArrayOf(0, 0),
-                    rssi = 0,
-                    antenna = 0,
-                    frequency = 0
-                )
-            }
-
-            return null
-        } catch (e: Exception) {
+            return InventoryTag(
+                epc = epc,
+                pc = pc,
+                rssi = rssi,
+                antenna = antenna,
+                frequency = freq
+            )
+        } catch (_: Exception) {
             return null
         }
     }
 
     // ── High-level Commands ────────────────────────────────────────
 
+    // GET commands return data directly (no return code prefix).
+    // SET commands return a single byte result code (0x10 = success).
+
     suspend fun getFirmwareVersion(): String? {
-        val resp = sendAndWait(UhfProtocol.cmdGetFirmwareVersion())
-        if (resp?.isSuccess != true) return null
-        return resp.data.drop(1).map { it.toInt().toChar() }.joinToString("")
+        val resp = sendAndWait(UhfProtocol.cmdGetFirmwareVersion()) ?: return null
+        if (resp.data.size < 2) return null
+        val major = resp.data[0].toInt() and 0xFF
+        val minor = resp.data[1].toInt() and 0xFF
+        return "v$major.$minor"
     }
 
     suspend fun getOutputPower(): Int? {
-        val resp = sendAndWait(UhfProtocol.cmdGetOutputPower())
-        if (resp?.isSuccess != true || resp.data.size < 2) return null
-        return resp.data[1].toInt() and 0xFF
+        val resp = sendAndWait(UhfProtocol.cmdGetOutputPower()) ?: return null
+        if (resp.data.isEmpty()) return null
+        return resp.data[0].toInt() and 0xFF
     }
 
     suspend fun setOutputPower(power: Int): Boolean {
@@ -369,9 +356,9 @@ class UhfConnectionManager(private val context: Context) {
     }
 
     suspend fun getReaderTemperature(): Int? {
-        val resp = sendAndWait(UhfProtocol.cmdGetReaderTemp())
-        if (resp?.isSuccess != true || resp.data.size < 2) return null
-        val temp = resp.data[1].toInt()
+        val resp = sendAndWait(UhfProtocol.cmdGetReaderTemp()) ?: return null
+        if (resp.data.isEmpty()) return null
+        val temp = resp.data[0].toInt()
         return if (temp > 127) temp - 256 else temp
     }
 
@@ -384,26 +371,40 @@ class UhfConnectionManager(private val context: Context) {
     }
 
     /**
-     * Read EPC of a tag for card copying
+     * Read EPC of a tag for card copying.
+     * Response is RfidRWData format (no return code prefix for multi-byte responses):
+     * tagCount(2) | dataLen(1) | pc(2) | epc(epcLen) | crc(2) | data(rwLen) | rwLen(2) | antFreq(1) | rwCount(1)
      */
     suspend fun readEpcForCopy(): ByteArray? {
-        val resp = sendAndWait(UhfProtocol.cmdReadEpcForCopy(), 5000)
-        if (resp == null || !resp.isSuccess) return null
-        val data = resp.data
-        if (data.size < 5) return null
-        // Parse RfidRWData format: [tagCount(2)] [dataLen(1)] [pc(2)] [epc(var)] [crc(2)] [data(var)] ...
-        val dataLen = data[2].toInt() and 0xFF
-        val epcLen = ((dataLen - 2) - 2).coerceAtLeast(0)
-        if (data.size < 5 + epcLen) return null
-        return data.copyOfRange(5, 5 + epcLen)
+        val resp = sendAndWait(UhfProtocol.cmdReadEpcForCopy(), 5000) ?: return null
+        val d = resp.data
+        // Single-byte response = error code
+        if (d.size <= 1) return null
+        // Need at least: tagCount(2) + dataLen(1) + pc(2) + trailing(4) = 9 bytes
+        if (d.size < 9) return null
+        val tagCount = ((d[0].toInt() and 0xFF) shl 8) or (d[1].toInt() and 0xFF)
+        if (tagCount == 0) return null
+        val dataLen = d[2].toInt() and 0xFF
+        val rwLen = ((d[d.size - 4].toInt() and 0xFF) shl 8) or (d[d.size - 3].toInt() and 0xFF)
+        val epcLen = if (rwLen == 0) 12 else ((dataLen - 2) - 2) - rwLen
+        if (epcLen <= 0 || 5 + epcLen + 2 + rwLen > d.size - 4) return null
+        // The "data" field is the actual read-out content (rwLen bytes)
+        val readDataStart = 5 + epcLen + 2
+        return d.copyOfRange(readDataStart, readDataStart + rwLen)
     }
 
     /**
-     * Write EPC to a tag for card copying
+     * Write EPC to a tag for card copying.
+     * Response is also RfidRWData format.
      */
     suspend fun writeEpcForCopy(epcData: ByteArray): Boolean {
-        val resp = sendAndWait(UhfProtocol.cmdWriteEpcForCopy(epcData), 5000)
-        return resp?.isSuccess == true
+        val resp = sendAndWait(UhfProtocol.cmdWriteEpcForCopy(epcData), 5000) ?: return false
+        val d = resp.data
+        // Single-byte success (0x10) or multi-byte RfidRWData with tagCount > 0
+        if (d.size == 1) return d[0] == UhfProtocol.ReturnCode.SUCCESS
+        if (d.size < 2) return false
+        val tagCount = ((d[0].toInt() and 0xFF) shl 8) or (d[1].toInt() and 0xFF)
+        return tagCount > 0
     }
 }
 

@@ -88,8 +88,8 @@ fun SettingsScreen(
                         value = sliderValue,
                         onValueChange = { sliderValue = it },
                         onValueChangeFinished = { onPowerChange(sliderValue.toInt()) },
-                        valueRange = 0f..30f,
-                        steps = 29,
+                        valueRange = 0f..33f,
+                        steps = 32,
                         modifier = Modifier.fillMaxWidth()
                     )
 
@@ -98,7 +98,7 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text("0 dBm", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("30 dBm", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("33 dBm", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }

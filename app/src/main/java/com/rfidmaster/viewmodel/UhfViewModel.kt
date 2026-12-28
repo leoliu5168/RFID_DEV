@@ -76,6 +76,7 @@ class UhfViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun disconnect() {
+        _isScanning.value = false
         connectionManager.disconnect()
     }
 
@@ -83,11 +84,16 @@ class UhfViewModel(application: Application) : AndroidViewModel(application) {
         _firmwareVersion.value = connectionManager.getFirmwareVersion()
         _outputPower.value = connectionManager.getOutputPower()
         _temperature.value = connectionManager.getReaderTemperature()
-        if (_firmwareVersion.value != null) {
-            _statusMessage.emit("設備已連線 (FW: ${_firmwareVersion.value})")
-        } else {
-            _statusMessage.emit("設備已連線，但無法讀取韌體版本")
+        val fw = _firmwareVersion.value
+        val pwr = _outputPower.value
+        val temp = _temperature.value
+        val info = buildString {
+            append("設備已連線")
+            if (fw != null) append(" | FW: $fw")
+            if (pwr != null) append(" | 功率: ${pwr}dBm")
+            if (temp != null) append(" | 溫度: ${temp}°C")
         }
+        _statusMessage.emit(info)
     }
 
     fun setOutputPower(power: Int) {
