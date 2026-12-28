@@ -4,3 +4,4 @@
 # RFID Protocol
 -keep class com.rfidmaster.protocol.** { *; }
 -keep class com.rfidmaster.uhf.** { *; }
+-keep class com.rfidmaster.nfc.** { *; }
