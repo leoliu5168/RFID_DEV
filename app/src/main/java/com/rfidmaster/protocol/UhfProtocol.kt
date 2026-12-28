@@ -5,7 +5,7 @@ package com.rfidmaster.protocol
  * Reverse-engineered from ES-F3111U firmware
  *
  * Frame format:
- * [0xA0] [Length] [Address] [CMD] [Data...] [Checksum]
+ * 0xA0 | Length | Address | CMD | Data | Checksum
  *
  * Length = data.size + 3
  * Checksum = (~sum(allBytes) + 1) & 0xFF
@@ -119,7 +119,7 @@ object UhfProtocol {
 
     /**
      * Build a command frame:
-     * [0xA0] [len] [addr] [cmd] [data...] [checksum]
+     * 0xA0 | len | addr | cmd | data | checksum
      */
     fun encode(address: Byte = DEFAULT_ADDRESS, cmd: Byte, data: ByteArray = byteArrayOf()): ByteArray {
         val frame = ByteArray(data.size + 4)
