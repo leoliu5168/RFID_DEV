@@ -1,9 +1,13 @@
 package com.rfidmaster
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
@@ -18,6 +22,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.rfidmaster.nfc.NfcConnectionState
 import com.rfidmaster.ui.screens.*
@@ -27,12 +32,57 @@ import com.rfidmaster.viewmodel.NfcViewModel
 import com.rfidmaster.viewmodel.UhfViewModel
 
 class MainActivity : ComponentActivity() {
+
+    private var pendingBleAction: (() -> Unit)? = null
+
+    private val blePermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { permissions ->
+        val allGranted = permissions.values.all { it }
+        if (allGranted) {
+            pendingBleAction?.invoke()
+        }
+        pendingBleAction = null
+    }
+
+    fun requestBlePermissionsAndRun(action: () -> Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val needed = mutableListOf<String>()
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_SCAN)
+                != PackageManager.PERMISSION_GRANTED) {
+                needed.add(Manifest.permission.BLUETOOTH_SCAN)
+            }
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT)
+                != PackageManager.PERMISSION_GRANTED) {
+                needed.add(Manifest.permission.BLUETOOTH_CONNECT)
+            }
+            if (needed.isEmpty()) {
+                action()
+            } else {
+                pendingBleAction = action
+                blePermissionLauncher.launch(needed.toTypedArray())
+            }
+        } else {
+            val needed = mutableListOf<String>()
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
+                != PackageManager.PERMISSION_GRANTED) {
+                needed.add(Manifest.permission.ACCESS_FINE_LOCATION)
+            }
+            if (needed.isEmpty()) {
+                action()
+            } else {
+                pendingBleAction = action
+                blePermissionLauncher.launch(needed.toTypedArray())
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
             RFIDMasterTheme {
-                RFIDMasterApp()
+                RFIDMasterApp(activity = this)
             }
         }
     }
@@ -59,6 +109,7 @@ enum class NfcScreen(val label: String, val selectedIcon: ImageVector, val unsel
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RFIDMasterApp(
+    activity: MainActivity,
     uhfViewModel: UhfViewModel = viewModel(),
     nfcViewModel: NfcViewModel = viewModel()
 ) {
@@ -111,7 +162,6 @@ fun RFIDMasterApp(
                     }
                 },
                 actions = {
-                    // Device mode switcher
                     DeviceModeSwitcher(
                         currentMode = deviceMode,
                         onModeChange = { deviceMode = it }
@@ -170,7 +220,6 @@ fun RFIDMasterApp(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            // Connection status bar
             when (deviceMode) {
                 DeviceMode.UHF -> UhfConnectionBar(
                     state = uhfConnectionState,
@@ -179,12 +228,15 @@ fun RFIDMasterApp(
                 )
                 DeviceMode.NFC -> NfcConnectionBar(
                     state = nfcConnectionState,
-                    onConnect = { nfcViewModel.connect() },
+                    onConnect = {
+                        activity.requestBlePermissionsAndRun {
+                            nfcViewModel.connect()
+                        }
+                    },
                     onDisconnect = { nfcViewModel.disconnect() }
                 )
             }
 
-            // Screen content
             AnimatedContent(
                 targetState = if (deviceMode == DeviceMode.UHF) "uhf_$currentUhfScreen" else "nfc_$currentNfcScreen",
                 transitionSpec = {

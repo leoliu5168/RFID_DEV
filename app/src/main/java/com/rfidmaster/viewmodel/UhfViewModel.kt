@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.rfidmaster.protocol.HexUtils
+import com.rfidmaster.protocol.UhfProtocol
 import com.rfidmaster.uhf.InventoryTag
 import com.rfidmaster.uhf.UhfConnectionManager
 import kotlinx.coroutines.flow.*
@@ -13,10 +14,8 @@ class UhfViewModel(application: Application) : AndroidViewModel(application) {
 
     val connectionManager = UhfConnectionManager(application)
 
-    // ── Connection State ───────────────────────────────────────────
     val connectionState = connectionManager.connectionState
 
-    // ── Device Info ────────────────────────────────────────────────
     private val _firmwareVersion = MutableStateFlow<String?>(null)
     val firmwareVersion: StateFlow<String?> = _firmwareVersion
 
@@ -26,7 +25,6 @@ class UhfViewModel(application: Application) : AndroidViewModel(application) {
     private val _temperature = MutableStateFlow<Int?>(null)
     val temperature: StateFlow<Int?> = _temperature
 
-    // ── Inventory ──────────────────────────────────────────────────
     private val _inventoryTags = MutableStateFlow<List<InventoryTag>>(emptyList())
     val inventoryTags: StateFlow<List<InventoryTag>> = _inventoryTags
 
@@ -36,7 +34,6 @@ class UhfViewModel(application: Application) : AndroidViewModel(application) {
     private val _totalReads = MutableStateFlow(0L)
     val totalReads: StateFlow<Long> = _totalReads
 
-    // ── Card Copy ──────────────────────────────────────────────────
     sealed class CopyState {
         data object Idle : CopyState()
         data object ReadingSource : CopyState()
@@ -49,7 +46,6 @@ class UhfViewModel(application: Application) : AndroidViewModel(application) {
     private val _copyState = MutableStateFlow<CopyState>(CopyState.Idle)
     val copyState: StateFlow<CopyState> = _copyState
 
-    // ── Status Messages ────────────────────────────────────────────
     private val _statusMessage = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val statusMessage: SharedFlow<String> = _statusMessage
 
@@ -59,12 +55,7 @@ class UhfViewModel(application: Application) : AndroidViewModel(application) {
                 addOrUpdateTag(tag)
             }
         }
-    }
 
-    // ── Connection ─────────────────────────────────────────────────
-
-    fun connect() {
-        connectionManager.connect()
         viewModelScope.launch {
             connectionState.collect { state ->
                 if (state is UhfConnectionManager.ConnectionState.Connected) {
@@ -72,6 +63,10 @@ class UhfViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+    }
+
+    fun connect() {
+        connectionManager.connect()
     }
 
     fun disconnect() {
@@ -82,10 +77,12 @@ class UhfViewModel(application: Application) : AndroidViewModel(application) {
         _firmwareVersion.value = connectionManager.getFirmwareVersion()
         _outputPower.value = connectionManager.getOutputPower()
         _temperature.value = connectionManager.getReaderTemperature()
-        _statusMessage.emit("設備已連線")
+        if (_firmwareVersion.value != null) {
+            _statusMessage.emit("設備已連線 (FW: ${_firmwareVersion.value})")
+        } else {
+            _statusMessage.emit("設備已連線，但無法讀取韌體版本")
+        }
     }
-
-    // ── Power Control ──────────────────────────────────────────────
 
     fun setOutputPower(power: Int) {
         viewModelScope.launch {
@@ -98,13 +95,12 @@ class UhfViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // ── Inventory ──────────────────────────────────────────────────
-
     fun startInventory() {
         viewModelScope.launch {
             _inventoryTags.value = emptyList()
             _totalReads.value = 0
             _isScanning.value = true
+            _statusMessage.emit("開始盤存...")
             connectionManager.startInventory()
         }
     }
@@ -113,6 +109,7 @@ class UhfViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             connectionManager.stopInventory()
             _isScanning.value = false
+            _statusMessage.emit("盤存停止，共 ${_totalReads.value} 次讀取")
         }
     }
 
@@ -135,8 +132,6 @@ class UhfViewModel(application: Application) : AndroidViewModel(application) {
         _inventoryTags.value = current
         _totalReads.value = current.sumOf { it.count }
     }
-
-    // ── Card Copy ──────────────────────────────────────────────────
 
     fun readSourceCard() {
         viewModelScope.launch {

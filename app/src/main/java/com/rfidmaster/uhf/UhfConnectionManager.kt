@@ -222,42 +222,82 @@ class UhfConnectionManager(private val context: Context) {
         return offset
     }
 
+    private val _debugFrames = MutableSharedFlow<String>(extraBufferCapacity = 64)
+    val debugFrames: SharedFlow<String> = _debugFrames
+
     private suspend fun processFrame(frame: ProtocolFrame) {
+        val hex = frame.rawData.joinToString(" ") { "%02X".format(it) }
+        _debugFrames.emit("CMD=0x${frame.cmd.toString(16).uppercase()} DATA[${frame.data.size}]=$hex")
+
         when (frame.cmd) {
             UhfProtocol.Cmd.INVENTORY.toInt() and 0xFF,
             UhfProtocol.Cmd.REAL_TIME_INVENTORY.toInt() and 0xFF,
             UhfProtocol.Cmd.CUSTOM_INVENTORY.toInt() and 0xFF -> {
-                parseInventoryResponse(frame)?.let { _inventoryResults.emit(it) }
+                val tag = parseInventoryResponse(frame)
+                if (tag != null) {
+                    _inventoryResults.emit(tag)
+                }
             }
         }
     }
 
     private fun parseInventoryResponse(frame: ProtocolFrame): InventoryTag? {
         val data = frame.data
-        if (data.size < 7) return null
+        if (data.isEmpty()) return null
+
+        // First byte is return code for some responses
+        if (data.size == 1) return null
+
+        // Check if first byte is a return code (error)
+        if (data[0] == UhfProtocol.ReturnCode.NO_TAG ||
+            data[0] == UhfProtocol.ReturnCode.FAIL) return null
 
         try {
-            val antenna = data[0].toInt() and 0xFF
-            val pc = data.copyOfRange(1, 3)
-            val epcLen = data.size - 1 - 2 - 4 - 3
-            if (epcLen <= 0) return null
-            val epc = data.copyOfRange(3, 3 + epcLen)
-            val rssiBytes = data.copyOfRange(data.size - 7, data.size - 3)
-            val rssi = ((rssiBytes[0].toInt() and 0xFF) shl 24) or
-                    ((rssiBytes[1].toInt() and 0xFF) shl 16) or
-                    ((rssiBytes[2].toInt() and 0xFF) shl 8) or
-                    (rssiBytes[3].toInt() and 0xFF)
-            val freq = ((data[data.size - 3].toInt() and 0xFF) shl 16) or
-                    ((data[data.size - 2].toInt() and 0xFF) shl 8) or
-                    (data[data.size - 1].toInt() and 0xFF)
+            // For real-time inventory, response format varies by firmware:
+            // Format A (with antenna/rssi/freq): antenna(1) + pc(2) + epc(var) + rssi(4) + freq(3)
+            // Format B (simple): returnCode(1) + pc(2) + epc(var) + rssi(1)
+            // Format C (minimal): returnCode(1) + epc(var)
 
-            return InventoryTag(
-                epc = epc,
-                pc = pc,
-                rssi = rssi,
-                antenna = antenna,
-                frequency = freq
-            )
+            if (data.size >= 10) {
+                // Try Format A: antenna(1) + pc(2) + epc(N) + rssi(4) + freq(3)
+                val antenna = data[0].toInt() and 0xFF
+                val pc = data.copyOfRange(1, 3)
+                val epcLen = data.size - 1 - 2 - 4 - 3
+                if (epcLen > 0 && epcLen <= 62) {
+                    val epc = data.copyOfRange(3, 3 + epcLen)
+                    val rssiOffset = 3 + epcLen
+                    val rssi = ((data[rssiOffset].toInt() and 0xFF) shl 8) or
+                            (data[rssiOffset + 1].toInt() and 0xFF)
+                    val freqOffset = rssiOffset + 4
+                    val freq = if (freqOffset + 2 < data.size) {
+                        ((data[freqOffset].toInt() and 0xFF) shl 16) or
+                                ((data[freqOffset + 1].toInt() and 0xFF) shl 8) or
+                                (data[freqOffset + 2].toInt() and 0xFF)
+                    } else 0
+
+                    return InventoryTag(
+                        epc = epc,
+                        pc = pc,
+                        rssi = rssi,
+                        antenna = antenna,
+                        frequency = freq
+                    )
+                }
+            }
+
+            // Try Format B: simpler format with just return code + EPC data
+            if (data.size >= 4) {
+                val epc = data.copyOfRange(1, data.size)
+                return InventoryTag(
+                    epc = epc,
+                    pc = byteArrayOf(0, 0),
+                    rssi = 0,
+                    antenna = 0,
+                    frequency = 0
+                )
+            }
+
+            return null
         } catch (e: Exception) {
             return null
         }
